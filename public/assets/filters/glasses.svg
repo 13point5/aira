@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 200" role="img" aria-label="glasses filter">
+  <path
+    fill="none"
+    stroke="#111"
+    stroke-linecap="round"
+    stroke-width="24"
+    d="M39 81c31-16 73-21 126-16m182 0c53-5 95 0 126 16M214 86c26-15 58-15 84 0"
+  />
+  <rect
+    x="61"
+    y="48"
+    width="151"
+    height="100"
+    rx="42"
+    fill="rgba(64, 120, 180, .2)"
+    stroke="#111"
+    stroke-width="22"
+  />
+  <rect
+    x="300"
+    y="48"
+    width="151"
+    height="100"
+    rx="42"
+    fill="rgba(64, 120, 180, .2)"
+    stroke="#111"
+    stroke-width="22"
+  />
+  <path
+    fill="#fff"
+    opacity=".28"
+    d="M96 70h60c-26 13-45 30-58 54H82c2-22 6-39 14-54Zm239 0h60c-26 13-45 30-58 54h-16c2-22 6-39 14-54Z"
+  />
+</svg>

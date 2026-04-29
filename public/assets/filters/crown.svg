@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 360" role="img" aria-label="crown filter">
+  <path
+    fill="#f7c531"
+    stroke="#7b4b00"
+    stroke-linejoin="round"
+    stroke-width="18"
+    d="M69 282h374l-31-185-94 95-62-128-62 128-94-95-31 185Z"
+  />
+  <path fill="#fff3a6" d="M110 253h292l-10-61-60 45-76-132-76 132-60-45-10 61Z" opacity=".5" />
+  <circle cx="100" cy="94" r="24" fill="#ef4f6f" stroke="#7b4b00" stroke-width="12" />
+  <circle cx="256" cy="61" r="25" fill="#35a7ff" stroke="#7b4b00" stroke-width="12" />
+  <circle cx="412" cy="94" r="24" fill="#8ed957" stroke="#7b4b00" stroke-width="12" />
+  <rect x="86" y="270" width="340" height="48" rx="18" fill="#d99a16" stroke="#7b4b00" stroke-width="16" />
+</svg>

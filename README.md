@@ -1,21 +1,30 @@
-# React + TypeScript + Vite + shadcn/ui
+# Aira
 
-This is a template for a new Vite project with React, TypeScript, and shadcn/ui.
+Browser prototype for static camera filters attached to MediaPipe face landmarks.
 
-## Adding components
-
-To add components to your app, run the following command:
+## Run
 
 ```bash
-npx shadcn@latest add button
+pnpm install
+pnpm dev
 ```
 
-This will place the ui components in the `src/components` directory.
+Open the local Vite URL. The camera starts automatically when browser camera permission is available.
 
-## Using components
+## Current Prototype
 
-To use the components in your app, import them as follows:
+- Webcam preview via `navigator.mediaDevices.getUserMedia`
+- MediaPipe `FaceLandmarker` running in video mode
+- Canvas overlay for static filter assets
+- Static mustache, glasses, and crown SVG assets in `public/assets/filters`
+- Basic pose smoothing for less jitter
+- Multi-face detection enabled with `numFaces: 3`
 
-```tsx
-import { Button } from "@/components/ui/button"
+## Checks
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm build
+npx -y react-doctor@latest . --verbose --diff
 ```
