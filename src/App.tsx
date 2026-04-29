@@ -18,8 +18,34 @@ import {
 import { Button } from "@/components/ui/button"
 
 type FilterId = "mustache" | "glasses" | "crown"
+type FilterAnchor = "mustache" | "glasses" | "head"
 type CameraFacingMode = "user" | "environment"
 type TrackerStatus = "idle" | "loading" | "ready" | "running" | "error"
+type CodexAssetJobStatus = "queued" | "running" | "done" | "error" | "cancelled"
+
+type CodexAssetJob = {
+  anchor?: FilterAnchor
+  error?: string
+  id: string
+  label?: string
+  logs: string[]
+  path?: string
+  status: CodexAssetJobStatus
+}
+
+type FilterDefinition = {
+  anchor: FilterAnchor
+  asset: string
+  icon: typeof SparklesIcon
+  id: string
+  label: string
+}
+
+type GeneratedFilterAsset = {
+  anchor?: FilterAnchor
+  label?: string
+  path: string
+}
 
 type Point = {
   x: number
@@ -42,28 +68,26 @@ const WASM_ROOT = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${TASKS_
 const FACE_LANDMARKER_MODEL =
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task"
 
-const FILTERS: Array<{
-  asset: string
-  icon: typeof SparklesIcon
-  id: FilterId
-  label: string
-}> = [
+const FILTERS: FilterDefinition[] = [
   {
     id: "mustache",
     label: "Mustache",
     asset: "/assets/filters/mustache.svg",
+    anchor: "mustache",
     icon: SparklesIcon,
   },
   {
     id: "glasses",
     label: "Glasses",
     asset: "/assets/filters/glasses.svg",
+    anchor: "glasses",
     icon: GlassesIcon,
   },
   {
     id: "crown",
     label: "Crown",
     asset: "/assets/filters/crown.svg",
+    anchor: "head",
     icon: CrownIcon,
   },
 ]
@@ -137,7 +161,7 @@ function smoothPose(
 }
 
 function computePose(
-  filter: FilterId,
+  anchor: FilterAnchor,
   landmarks: NormalizedLandmark[],
   canvas: HTMLCanvasElement
 ): AssetPose | null {
@@ -158,7 +182,7 @@ function computePose(
   const upperLip = point(LANDMARKS.upperLip)
   const noseTip = point(LANDMARKS.noseTip)
 
-  if (filter === "mustache") {
+  if (anchor === "mustache") {
     if (!leftMouth || !rightMouth || !upperLip || !noseTip) {
       return null
     }
@@ -176,7 +200,7 @@ function computePose(
     }
   }
 
-  if (filter === "glasses") {
+  if (anchor === "glasses") {
     if (!leftEyeOuter || !rightEyeOuter) {
       return null
     }
@@ -250,12 +274,91 @@ function stopStream(stream: MediaStream | null) {
   stream?.getTracks().forEach((track) => track.stop())
 }
 
+function generatedFilterId(path: string) {
+  return `generated:${path}`
+}
+
+function buildGeneratedFilter(
+  asset: GeneratedFilterAsset,
+  bustCache = false
+): FilterDefinition {
+  return {
+    id: generatedFilterId(asset.path),
+    label: asset.label || "Generated asset",
+    asset: bustCache ? `${asset.path}?t=${Date.now()}` : asset.path,
+    anchor: asset.anchor || "head",
+    icon: SparklesIcon,
+  }
+}
+
+function mergeGeneratedFilters(
+  current: FilterDefinition[],
+  generated: FilterDefinition[]
+) {
+  const existingIds = new Set(current.map((filter) => filter.id))
+  const next = [...current]
+
+  for (const filter of generated) {
+    if (!existingIds.has(filter.id)) {
+      next.push(filter)
+      existingIds.add(filter.id)
+    }
+  }
+
+  return next
+}
+
+function delay(ms: number) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms)
+  })
+}
+
+async function pollCodexAssetJob(
+  jobId: string,
+  onUpdate: (job: CodexAssetJob) => void
+) {
+  while (true) {
+    await delay(1200)
+
+    const response = await fetch(
+      `/api/codex/generate-filter-status?id=${encodeURIComponent(jobId)}`
+    )
+    const result = (await response.json()) as CodexAssetJob
+    onUpdate(result)
+
+    if (!response.ok) {
+      throw new Error(result.error || "Unable to read Codex job status.")
+    }
+
+    if (
+      result.status === "done" ||
+      result.status === "error" ||
+      result.status === "cancelled"
+    ) {
+      return result
+    }
+  }
+}
+
+async function fetchGeneratedFilterAssets() {
+  const response = await fetch("/api/codex/generated-filters")
+  const result = (await response.json()) as {
+    assets?: GeneratedFilterAsset[]
+  }
+
+  if (!response.ok || !result.assets) {
+    return []
+  }
+
+  return result.assets
+}
+
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const assetRequestIdRef = useRef(0)
   const faceLandmarkerRef = useRef<FaceLandmarker | null>(null)
-  const filterImagesRef = useRef<Partial<Record<FilterId, HTMLImageElement>>>(
-    {}
-  )
+  const filterImagesRef = useRef<Record<string, HTMLImageElement>>({})
   const facingModeRef = useRef<CameraFacingMode>("user")
   const frameRef = useRef<number | null>(null)
   const isMountedRef = useRef(false)
@@ -272,35 +375,43 @@ export function App() {
   const streamRef = useRef<MediaStream | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
 
-  const [activeFilters, setActiveFilters] = useState(INITIAL_FILTERS)
+  const [activeFilters, setActiveFilters] =
+    useState<Record<string, boolean>>(INITIAL_FILTERS)
+  const [assetAnchor, setAssetAnchor] = useState<FilterAnchor>("head")
+  const [assetJob, setAssetJob] = useState<CodexAssetJob | null>(null)
+  const [assetPrompt, setAssetPrompt] = useState("")
+  const [assetRequestError, setAssetRequestError] = useState("")
+  const [filters, setFilters] = useState(FILTERS)
   const [error, setError] = useState("")
   const [facingMode, setFacingMode] = useState<CameraFacingMode>("user")
+  const [isGeneratingAsset, setIsGeneratingAsset] = useState(false)
   const [mirrorPreview, setMirrorPreview] = useState(true)
   const [status, setStatus] = useState<TrackerStatus>("idle")
   const [stats, setStats] = useState<RuntimeStats>({ faces: 0, fps: 0 })
 
-  const activeFilterIds = useMemo(
-    () =>
-      FILTERS.filter((filter) => activeFilters[filter.id]).map(
-        (filter) => filter.id
-      ),
-    [activeFilters]
+  const activeFilterDefinitions = useMemo(
+    () => filters.filter((filter) => activeFilters[filter.id]),
+    [activeFilters, filters]
   )
 
-  const activeFiltersRef = useRef(activeFilterIds)
+  const activeFiltersRef = useRef(activeFilterDefinitions)
 
   useEffect(() => {
-    activeFiltersRef.current = activeFilterIds
-  }, [activeFilterIds])
+    activeFiltersRef.current = activeFilterDefinitions
+  }, [activeFilterDefinitions])
 
   useEffect(() => {
     facingModeRef.current = facingMode
   }, [facingMode])
 
   useEffect(() => {
-    const images: Partial<Record<FilterId, HTMLImageElement>> = {}
+    const images = { ...filterImagesRef.current }
 
-    for (const filter of FILTERS) {
+    for (const filter of filters) {
+      if (images[filter.id]) {
+        continue
+      }
+
       const image = new Image()
       image.decoding = "async"
       image.src = filter.asset
@@ -308,6 +419,45 @@ export function App() {
     }
 
     filterImagesRef.current = images
+  }, [filters])
+
+  useEffect(() => {
+    let isCancelled = false
+
+    async function loadGeneratedFilters() {
+      try {
+        const assets = await fetchGeneratedFilterAssets()
+
+        if (isCancelled) {
+          return
+        }
+
+        const generatedFilters = assets.map((asset) =>
+          buildGeneratedFilter(asset)
+        )
+
+        setFilters((current) =>
+          mergeGeneratedFilters(current, generatedFilters)
+        )
+        setActiveFilters((current) => {
+          const next = { ...current }
+
+          for (const filter of generatedFilters) {
+            next[filter.id] = current[filter.id] ?? false
+          }
+
+          return next
+        })
+      } catch {
+        // Generated filters are a local convenience; camera startup should not depend on this.
+      }
+    }
+
+    void loadGeneratedFilters()
+
+    return () => {
+      isCancelled = true
+    }
   }, [])
 
   const resetCameraRuntime = useCallback(() => {
@@ -431,18 +581,18 @@ export function App() {
     const currentPoseKeys = new Set<string>()
 
     latestFaceLandmarksRef.current.forEach((landmarks, faceIndex) => {
-      for (const filterId of activeFiltersRef.current) {
-        const pose = computePose(filterId, landmarks, canvas)
+      for (const filter of activeFiltersRef.current) {
+        const pose = computePose(filter.anchor, landmarks, canvas)
 
         if (!pose) {
           continue
         }
 
-        const poseKey = `${faceIndex}:${filterId}`
+        const poseKey = `${faceIndex}:${filter.id}`
         currentPoseKeys.add(poseKey)
         const smoothedPose = smoothPose(smoothedPosesRef.current[poseKey], pose)
         smoothedPosesRef.current[poseKey] = smoothedPose
-        drawAsset(context, filterImagesRef.current[filterId], smoothedPose)
+        drawAsset(context, filterImagesRef.current[filter.id], smoothedPose)
       }
     })
 
@@ -547,11 +697,127 @@ export function App() {
     }
   }, [resetCameraRuntime, startCamera])
 
-  const toggleFilter = (filterId: FilterId) => {
+  const toggleFilter = (filterId: string) => {
     setActiveFilters((current) => ({
       ...current,
       [filterId]: !current[filterId],
     }))
+  }
+
+  const generateAsset = async () => {
+    const prompt = assetPrompt.trim()
+
+    if (!prompt || isGeneratingAsset) {
+      return
+    }
+
+    const requestId = assetRequestIdRef.current + 1
+    assetRequestIdRef.current = requestId
+    setAssetRequestError("")
+    setAssetJob(null)
+    setIsGeneratingAsset(true)
+
+    try {
+      const response = await fetch("/api/codex/generate-filter", {
+        body: JSON.stringify({ anchor: assetAnchor, prompt }),
+        headers: {
+          "content-type": "application/json",
+        },
+        method: "POST",
+      })
+      const result = (await response.json()) as {
+        anchor?: FilterAnchor
+        error?: string
+        id?: string
+        label?: string
+        logs?: string[]
+        path?: string
+        status?: CodexAssetJobStatus
+      }
+
+      if (!response.ok || !result.id) {
+        throw new Error(result.error || "Codex did not start an asset job.")
+      }
+
+      const startedJob: CodexAssetJob = {
+        id: result.id,
+        anchor: result.anchor,
+        error: result.error,
+        label: result.label,
+        logs: result.logs || [],
+        path: result.path,
+        status: result.status || "queued",
+      }
+      setAssetJob(startedJob)
+
+      const completedJob = await pollCodexAssetJob(result.id, (job) => {
+        if (assetRequestIdRef.current === requestId) {
+          setAssetJob(job)
+        }
+      })
+
+      if (assetRequestIdRef.current !== requestId) {
+        return
+      }
+
+      if (completedJob.status !== "done" || !completedJob.path) {
+        throw new Error(completedJob.error || "Codex did not return an asset.")
+      }
+
+      const generatedFilter = buildGeneratedFilter(
+        {
+          anchor: completedJob.anchor || assetAnchor,
+          label: completedJob.label || prompt,
+          path: completedJob.path,
+        },
+        true
+      )
+
+      setFilters((current) => mergeGeneratedFilters(current, [generatedFilter]))
+      setActiveFilters((current) => ({
+        ...current,
+        [generatedFilter.id]: true,
+      }))
+      setAssetPrompt("")
+    } catch (caughtError) {
+      if (assetRequestIdRef.current !== requestId) {
+        return
+      }
+
+      setAssetRequestError(
+        caughtError instanceof Error
+          ? caughtError.message
+          : "Unable to generate asset with local Codex."
+      )
+    } finally {
+      if (assetRequestIdRef.current === requestId) {
+        setIsGeneratingAsset(false)
+      }
+    }
+  }
+
+  const cancelAssetGeneration = async () => {
+    const jobId = assetJob?.id
+    assetRequestIdRef.current += 1
+    setIsGeneratingAsset(false)
+
+    if (!jobId) {
+      return
+    }
+
+    try {
+      const response = await fetch(
+        `/api/codex/generate-filter-cancel?id=${encodeURIComponent(jobId)}`,
+        { method: "POST" }
+      )
+      const result = (await response.json()) as CodexAssetJob
+
+      if (response.ok) {
+        setAssetJob(result)
+      }
+    } catch {
+      setAssetRequestError("Unable to cancel Codex image generation.")
+    }
   }
 
   const switchCamera = () => {
@@ -653,7 +919,7 @@ export function App() {
           <div>
             <h2 className="text-sm font-medium">Filters</h2>
             <div className="mt-3 grid gap-2">
-              {FILTERS.map((filter) => {
+              {filters.map((filter) => {
                 const isActive = activeFilters[filter.id]
 
                 return (
@@ -674,6 +940,77 @@ export function App() {
                 )
               })}
             </div>
+          </div>
+
+          <div className="grid gap-3 border-t pt-4">
+            <h2 className="text-sm font-medium">Codex asset</h2>
+            <textarea
+              className="min-h-20 resize-none rounded-lg border bg-background px-3 py-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              disabled={isGeneratingAsset}
+              maxLength={600}
+              onChange={(event) => setAssetPrompt(event.target.value)}
+              placeholder="wizard hat, silver tiara, neon antennae"
+              value={assetPrompt}
+            />
+            <select
+              className="h-9 rounded-lg border bg-background px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              disabled={isGeneratingAsset}
+              onChange={(event) =>
+                setAssetAnchor(event.target.value as FilterAnchor)
+              }
+              value={assetAnchor}
+            >
+              <option value="head">Head</option>
+              <option value="glasses">Eyes</option>
+              <option value="mustache">Mouth</option>
+            </select>
+            <div className="grid grid-cols-[1fr_auto] gap-2">
+              <Button
+                disabled={isGeneratingAsset || assetPrompt.trim().length < 3}
+                onClick={() => void generateAsset()}
+              >
+                <HugeiconsIcon
+                  aria-hidden="true"
+                  icon={SparklesIcon}
+                  size={16}
+                />
+                {isGeneratingAsset
+                  ? `Generating ${assetJob?.status || ""}`.trim()
+                  : "Generate"}
+              </Button>
+              {isGeneratingAsset && (
+                <Button
+                  onClick={() => void cancelAssetGeneration()}
+                  variant="outline"
+                >
+                  Cancel
+                </Button>
+              )}
+            </div>
+            {assetJob && (
+              <div className="grid gap-2 rounded-lg border bg-muted/30 p-3 text-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="font-medium capitalize">
+                    {assetJob.status}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {assetJob.id.slice(0, 8)}
+                  </span>
+                </div>
+                {assetJob.logs.length > 0 ? (
+                  <pre className="max-h-32 overflow-auto font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
+                    {assetJob.logs.slice(-8).join("\n")}
+                  </pre>
+                ) : (
+                  <p className="text-muted-foreground">
+                    Queued local Codex process.
+                  </p>
+                )}
+              </div>
+            )}
+            {assetRequestError && (
+              <p className="text-xs text-destructive">{assetRequestError}</p>
+            )}
           </div>
 
           <div className="grid gap-3 border-t pt-4">
